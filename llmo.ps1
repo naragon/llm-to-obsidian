@@ -1,39 +1,72 @@
 # --- CONFIGURATION ---
-# Replace this with the ACTUAL path to your Obsidian vault
-$VaultPath = "$Home\Documents\MyVault"
-$Subfolder = "llm"
-$SaveDir = Join-Path $VaultPath $Subfolder
+# Can be overridden when dot-sourcing for testing
+param(
+    [string]$VaultPath = "$Home\Documents\MyVault",
+    [string]$Subfolder = "llm",
+    [string]$Model = "gpt-5-nano",
+    [string]$SystemPrompt = "Write your output in Markdown"
+)
 
-$Model = "gpt-5-nano"
+# --- FUNCTIONS ---
 
-# Ensure the directory exists
-if (!(Test-Path -Path $SaveDir)) {
-    New-Item -ItemType Directory -Path $SaveDir | Out-Null
+function Test-Arguments {
+    param([string[]]$Arguments)
+
+    if ($Arguments.Count -eq 0) {
+        Write-Error "Usage: .\llmo.ps1 'Your prompt here'"
+        return $false
+    }
+    return $true
 }
 
-if ($args.Count -eq 0) {
-    Write-Host "Usage: .\llmo.ps1 'Your prompt here'" -ForegroundColor Red
-    exit
+function Get-SanitizedFilename {
+    param(
+        [string]$Query,
+        [int]$MaxLength = 40
+    )
+
+    $sanitized = [regex]::Replace($Query, '[^\w\s]', '')
+    if ($sanitized.Length -gt $MaxLength) {
+        $sanitized = $sanitized.Substring(0, $MaxLength).Trim()
+    }
+    return $sanitized
 }
 
-$SystemPrompt = "Write your output in Markdown"
-$Query = $args[0]
-# Format title for Obsidian (remove illegal filename characters)
-$SafeTitle = [regex]::Replace($Query, '[^\w\s]', '')
-if ($SafeTitle.Length -gt 40) { $SafeTitle = $SafeTitle.Substring(0, 40).Trim() }
+function Get-FormattedTimestamp {
+    param([string]$Format = "yyyy-MM-dd_HHmm")
+    return Get-Date -Format $Format
+}
 
-$Timestamp = Get-Date -Format "yyyy-MM-dd_HHmm"
-$FileName = "$Timestamp $SafeTitle.md"
-$FilePath = Join-Path $SaveDir $FileName
+function Invoke-LLMQuery {
+    param(
+        [string]$Model,
+        [string]$Query,
+        [string]$SystemPrompt
+    )
 
-Write-Host "Querying $Model..." -ForegroundColor Cyan
-$Response = llm -m $Model $Query -s $SystemPrompt
+    return & llm -m $Model $Query -s $SystemPrompt
+}
 
-Write-Host $Response
-# Create Markdown Content with YAML Frontmatter
-$MarkdownContent = @"
+function Ensure-DirectoryExists {
+    param([string]$Path)
+
+    if (!(Test-Path -Path $Path)) {
+        New-Item -ItemType Directory -Path $Path | Out-Null
+    }
+}
+
+function Write-MarkdownFile {
+    param(
+        [string]$FilePath,
+        [string]$Query,
+        [string]$Response,
+        [string]$Model,
+        [string]$Timestamp
+    )
+
+    $content = @"
 ---
-date: $(Get-Date -Format "yyyy-MM-dd HH:mm")
+date: $Timestamp
 model: $Model
 tags: [llm-log, copilot]
 ---
@@ -45,5 +78,53 @@ $Query
 $Response
 "@
 
-$MarkdownContent | Out-File -FilePath $FilePath -Encoding utf8
-Write-Host "Saved to Obsidian: [[$FileName]]" -ForegroundColor Green
+    $content | Out-File -FilePath $FilePath -Encoding utf8
+}
+
+function Invoke-LLMOMain {
+    param([string[]]$Arguments)
+
+    try {
+        # Validate arguments
+        if (!(Test-Arguments -Arguments $Arguments)) {
+            return $false
+        }
+
+        $query = $Arguments[0]
+        $saveDir = Join-Path $script:VaultPath $script:Subfolder
+
+        # Ensure directory exists
+        Ensure-DirectoryExists -Path $saveDir
+
+        # Generate filename
+        $safeTitle = Get-SanitizedFilename -Query $query
+        $timestamp = Get-FormattedTimestamp
+        $fileName = "$timestamp $safeTitle.md"
+        $filePath = Join-Path $saveDir $fileName
+
+        # Query LLM
+        Write-Host "Querying $script:Model..." -ForegroundColor Cyan
+        $response = Invoke-LLMQuery -Model $script:Model -Query $query -SystemPrompt $script:SystemPrompt
+
+        Write-Host $response
+
+        # Write to file
+        $formattedTimestamp = Get-Date -Format "yyyy-MM-dd HH:mm"
+        Write-MarkdownFile -FilePath $filePath -Query $query -Response $response `
+            -Model $script:Model -Timestamp $formattedTimestamp
+
+        Write-Host "Saved to Obsidian: [[$fileName]]" -ForegroundColor Green
+        return $true
+    }
+    catch {
+        Write-Error "Failed to execute: $_"
+        return $false
+    }
+}
+
+# --- MAIN EXECUTION ---
+# Only run if script is executed directly (not dot-sourced for testing)
+if ($MyInvocation.InvocationName -ne '.') {
+    $result = Invoke-LLMOMain -Arguments $args
+    exit ([int]!$result)
+}

@@ -1,47 +1,124 @@
 #!/bin/bash
 
 # --- CONFIGURATION ---
-# Replace this with the ACTUAL path to your Obsidian vault
-VAULT_PATH="$HOME/Documents/Default"
-SUBFOLDER="llm"
-SAVE_DIR="$VAULT_PATH/$SUBFOLDER"
+# These can be overridden via environment variables
+VAULT_PATH="${VAULT_PATH:-$HOME/Documents/Default}"
+SUBFOLDER="${SUBFOLDER:-llm}"
+MODEL="${MODEL:-gpt-5-nano}"
+SYSTEM_PROMPT="${SYSTEM_PROMPT:-Write your output in Markdown}"
 
-MODEL="gpt-5-nano"
+# --- FUNCTIONS ---
 
-# Ensure the directory exists
-mkdir -p "$SAVE_DIR"
+# Validate command line arguments
+validate_arguments() {
+    if [ -z "$1" ]; then
+        echo "Usage: ./llmo.sh 'Your prompt here'" >&2
+        return 1
+    fi
+    return 0
+}
 
-if [ -z "$1" ]; then
-    echo "Usage: ./llmo.sh 'Your prompt here'"
-    exit 1
-fi
+# Sanitize query string to create a safe filename
+sanitize_filename() {
+    local query="$1"
+    echo "$query" | tr -dc '[:alnum:]\n ' | head -c 40 | xargs
+}
 
-SYSTEM_PROMPT="Write your output in Markdown"
-QUERY="$1"
-# Format title for Obsidian (remove special chars, limit length)
-SAFE_TITLE=$(echo "$QUERY" | tr -dc '[:alnum:]\n ' | head -c 40 | xargs)
-TIMESTAMP=$(date +"%Y-%m-%d_%H%M")
-FILE_NAME="${TIMESTAMP} ${SAFE_TITLE}.md"
-FILE_PATH="$SAVE_DIR/$FILE_NAME"
+# Generate timestamp in the format YYYY-MM-DD_HHMM
+generate_timestamp() {
+    date +"%Y-%m-%d_%H%M"
+}
 
-echo "Querying $MODEL..."
-RESPONSE=$(llm -m "$MODEL" "$QUERY" -s "$SYSTEM_PROMPT")
+# Generate formatted timestamp for frontmatter
+generate_frontmatter_timestamp() {
+    date +"%Y-%m-%d %H:%M"
+}
 
-echo $RESPONSE
+# Call the LLM command
+call_llm() {
+    local model="$1"
+    local query="$2"
+    local system_prompt="$3"
+    llm -m "$model" "$query" -s "$system_prompt"
+}
 
-# Write to Markdown file with Obsidian-friendly properties
-cat <<EOF > "$FILE_PATH"
+# Ensure directory exists
+ensure_directory() {
+    local dir="$1"
+    mkdir -p "$dir"
+}
+
+# Write markdown file with frontmatter
+write_markdown_file() {
+    local file_path="$1"
+    local query="$2"
+    local response="$3"
+    local model="$4"
+    local timestamp="$5"
+
+    cat <<EOF > "$file_path"
 ---
-date: $(date +"%Y-%m-%d %H:%M")
-model: $MODEL
+date: $timestamp
+model: $model
 tags: [llm]
 ---
 # Query
-$QUERY
+$query
 
 ---
 # Response
-$RESPONSE
+$response
 EOF
+}
 
-echo "Saved to Obsidian: [[$FILE_NAME]]"
+# Main function
+main() {
+    local query="$1"
+
+    # Validate arguments
+    if ! validate_arguments "$query"; then
+        return 1
+    fi
+
+    # Setup paths
+    local save_dir="$VAULT_PATH/$SUBFOLDER"
+    if ! ensure_directory "$save_dir"; then
+        echo "Error: Failed to create directory $save_dir" >&2
+        return 1
+    fi
+
+    # Generate filename
+    local safe_title
+    safe_title=$(sanitize_filename "$query")
+    local timestamp
+    timestamp=$(generate_timestamp)
+    local file_name="${timestamp} ${safe_title}.md"
+    local file_path="$save_dir/$file_name"
+
+    # Query LLM
+    echo "Querying $MODEL..."
+    local response
+    if ! response=$(call_llm "$MODEL" "$query" "$SYSTEM_PROMPT"); then
+        echo "Error: LLM query failed" >&2
+        return 1
+    fi
+
+    echo "$response"
+
+    # Write to file
+    local frontmatter_timestamp
+    frontmatter_timestamp=$(generate_frontmatter_timestamp)
+    if ! write_markdown_file "$file_path" "$query" "$response" "$MODEL" "$frontmatter_timestamp"; then
+        echo "Error: Failed to write file $file_path" >&2
+        return 1
+    fi
+
+    echo "Saved to Obsidian: [[$file_name]]"
+    return 0
+}
+
+# Only run main if script is executed (not sourced for testing)
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+    exit $?
+fi
